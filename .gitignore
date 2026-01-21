@@ -2,3 +2,6 @@
 checkpoints
 editing
 generation
+glove
+dataset/HumanML3D
+log

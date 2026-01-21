@@ -13,6 +13,9 @@ import warnings
 warnings.filterwarnings('ignore')
 import numpy as np
 from utils.word_vectorizer import WordVectorizer
+from utils.datasets import AEDataset, Text2MotionDataset, collate_fn
+from torch.utils.data import DataLoader
+from utils.eval_utils import evaluation_ae
 
 def load_vq_model(vq_opt, which_epoch):
     # opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'opt.txt')
@@ -50,21 +53,36 @@ if __name__ == "__main__":
     dataset_opt_path = 'checkpoints/kit/Comp_v6_KLD005/opt.txt' if args.dataset_name == 'kit' \
                                                         else 'checkpoints/t2m/Comp_v6_KLD005/opt.txt'
 
-    wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
-    eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+    # wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
+    # eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+    from utils.evaluators import Evaluators
+    eval_wrapper = Evaluators(args.dataset_name, device=args.device)
+
+    mean = np.load('/home/epinyoan/git/ACMDM/datasets/HumanML3D/Mean_22x3.npy')
+    std = np.load('/home/epinyoan/git/ACMDM/datasets/HumanML3D/Std_22x3.npy')
 
     ##### ---- Dataloader ---- #####
     args.nb_joints = 21 if args.dataset_name == 'kit' else 22
-    dim_pose = 251 if args.dataset_name == 'kit' else 263
 
-    eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'test', device=args.device)
+    # eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'test', device=args.device)
+    
 
-    print(len(eval_val_loader))
 
     ##### ---- Network ---- #####
     vq_opt_path = pjoin(args.checkpoints_dir, args.dataset_name, args.name, 'opt.txt')
     vq_opt = get_opt(vq_opt_path, device=args.device)
     # net = load_vq_model()
+
+    dim_pose = vq_opt.joints_num*3  # 251 if args.dataset_name == 'kit' else 263
+    split_file = pjoin(vq_opt.data_root, 'val.txt')
+    eval_dataset = Text2MotionDataset(mean, std, split_file, vq_opt.dataset_name, './dataset/HumanML3D/new_joints', vq_opt.text_dir,
+                                        4, 196, 20, evaluation=True)
+    eval_val_loader = DataLoader(eval_dataset, batch_size=32, num_workers=4, drop_last=True,
+                                collate_fn=collate_fn, shuffle=False)
+    print(len(eval_val_loader))
+    eval_mean = np.load(f'utils/eval_mean_std/t2m/eval_mean.npy')
+    eval_std = np.load(f'utils/eval_mean_std/t2m/eval_std.npy')
+
 
     model_dir = pjoin(args.checkpoints_dir, args.dataset_name, args.name, 'model')
     for file in os.listdir(model_dir):
@@ -78,7 +96,7 @@ if __name__ == "__main__":
         net, ep = load_vq_model(vq_opt, file)
 
         net.eval()
-        net.cuda()
+        net.to(args.device)
 
         fid = []
         div = []
@@ -87,17 +105,31 @@ if __name__ == "__main__":
         top3 = []
         matching = []
         mae = []
-        repeat_time = 20
+        repeat_time = 5
         for i in range(repeat_time):
-            best_fid, best_div, Rprecision, best_matching, l1_dist = \
-                eval_t2m.evaluation_vqvae_plus_mpjpe(eval_val_loader, net, i, eval_wrapper=eval_wrapper, num_joint=args.nb_joints)
+            # best_fid, best_div, Rprecision, best_matching, l1_dist = \
+            #     eval_t2m.evaluation_vqvae_plus_mpjpe(eval_val_loader, net, i, eval_wrapper=eval_wrapper, num_joint=args.nb_joints)
+            
+            device = next(net.parameters()).device
+            best_fid=1000
+            best_div=100
+            best_top1=0
+            best_top2=0
+            best_top3=0
+            best_matching=100
+            best_fid, best_div, best_top1, best_top2, best_top3, best_matching, mpjpe, writer = evaluation_ae(
+                model_dir, eval_val_loader, net, None, 0, device=device, best_fid=best_fid,
+                best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+                eval_mean=eval_mean, eval_std=eval_std, best_matching=best_matching, eval_wrapper=eval_wrapper,
+                save=False, draw=False)
+
             fid.append(best_fid)
             div.append(best_div)
-            top1.append(Rprecision[0])
-            top2.append(Rprecision[1])
-            top3.append(Rprecision[2])
+            top1.append(best_top1)
+            top2.append(best_top2)
+            top3.append(best_top3)
             matching.append(best_matching)
-            mae.append(l1_dist)
+            mae.append(mpjpe)
 
         fid = np.array(fid)
         div = np.array(div)

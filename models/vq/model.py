@@ -2,6 +2,7 @@ import random
 
 import torch.nn as nn
 from models.vq.encdec import Encoder, Decoder
+from models.vq.causal_encodec import CausalDecoder, CasualEncoder
 from models.vq.residual_vq import ResidualVQ
     
 class RVQVAE(nn.Module):
@@ -24,9 +25,13 @@ class RVQVAE(nn.Module):
         self.code_dim = code_dim
         self.num_code = nb_code
         # self.quant = args.quantizer
-        self.encoder = Encoder(input_width, output_emb_width, down_t, stride_t, width, depth,
+        # self.encoder = Encoder(input_width, output_emb_width, down_t, stride_t, width, depth,
+        #                        dilation_growth_rate, activation=activation, norm=norm)
+        self.encoder = CasualEncoder(input_width, output_emb_width, down_t, stride_t, width, depth,
                                dilation_growth_rate, activation=activation, norm=norm)
-        self.decoder = Decoder(input_width, output_emb_width, down_t, stride_t, width, depth,
+        # self.decoder = Decoder(input_width, output_emb_width, down_t, stride_t, width, depth,
+        #                        dilation_growth_rate, activation=activation, norm=norm)
+        self.decoder = CausalDecoder(input_width, output_emb_width, down_t, stride_t, width, depth,
                                dilation_growth_rate, activation=activation, norm=norm)
         rvqvae_config = {
             'num_quantizers': args.num_quantizers,
@@ -41,12 +46,14 @@ class RVQVAE(nn.Module):
 
     def preprocess(self, x):
         # (bs, T, Jx3) -> (bs, Jx3, T)
+        x = x.view(x.shape[0], x.shape[1], -1)
         x = x.permute(0, 2, 1).float()
         return x
 
     def postprocess(self, x):
         # (bs, Jx3, T) ->  (bs, T, Jx3)
-        x = x.permute(0, 2, 1)
+        x = x.view(x.shape[0], x.shape[1], 22, 3)
+        # x = x.permute(0, 2, 1)
         return x
 
     def encode(self, x):
@@ -70,11 +77,10 @@ class RVQVAE(nn.Module):
         # x_quantized, code_idx, commit_loss, perplexity = self.quantizer(x_encoder, sample_codebook_temp=0.5,
         #                                                                 force_dropout_index=0) #TODO hardcode
         x_quantized, code_idx, commit_loss, perplexity = self.quantizer(x_encoder, sample_codebook_temp=0.5)
-
         # print(code_idx[0, :, 1])
         ## decoder
         x_out = self.decoder(x_quantized)
-        # x_out = self.postprocess(x_decoder)
+        x_out = self.postprocess(x_out)
         return x_out, commit_loss, perplexity
 
     def forward_decoder(self, x):
@@ -84,7 +90,7 @@ class RVQVAE(nn.Module):
 
         # decoder
         x_out = self.decoder(x)
-        # x_out = self.postprocess(x_decoder)
+        x_out = self.postprocess(x_out)
         return x_out
 
 class LengthEstimator(nn.Module):

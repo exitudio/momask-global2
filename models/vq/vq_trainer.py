@@ -12,6 +12,7 @@ import numpy as np
 from collections import OrderedDict, defaultdict
 from utils.eval_t2m import evaluation_vqvae
 from utils.utils import print_current_loss
+from utils.eval_utils import evaluation_ae
 
 import os
 import sys
@@ -43,15 +44,15 @@ class RVQTokenizerTrainer:
         self.pred_motion = pred_motion
 
         loss_rec = self.l1_criterion(pred_motion, motions)
-        pred_local_pos = pred_motion[..., 4 : (self.opt.joints_num - 1) * 3 + 4]
-        local_pos = motions[..., 4 : (self.opt.joints_num - 1) * 3 + 4]
-        loss_explicit = self.l1_criterion(pred_local_pos, local_pos)
+        # pred_local_pos = pred_motion[..., 4 : (self.opt.joints_num - 1) * 3 + 4]
+        # local_pos = motions[..., 4 : (self.opt.joints_num - 1) * 3 + 4]
+        # loss_explicit = self.l1_criterion(pred_local_pos, local_pos)
 
-        loss = loss_rec + self.opt.loss_vel * loss_explicit + self.opt.commit * loss_commit
+        loss = .5 * loss_rec + self.opt.commit * loss_commit # + self.opt.loss_vel * loss_explicit 
 
         # return loss, loss_rec, loss_vel, loss_commit, perplexity
         # return loss, loss_rec, loss_percept, loss_commit, perplexity
-        return loss, loss_rec, loss_explicit, loss_commit, perplexity
+        return loss, loss_rec, loss_commit, perplexity
 
 
     # @staticmethod
@@ -104,11 +105,33 @@ class RVQTokenizerTrainer:
         logs = defaultdict(def_value, OrderedDict())
 
         # sys.exit()
-        best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_vqvae(
-            self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, epoch, best_fid=1000,
-            best_div=100, best_top1=0,
-            best_top2=0, best_top3=0, best_matching=100,
-            eval_wrapper=eval_wrapper, save=False)
+        # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_vqvae(
+        #     self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, epoch, best_fid=1000,
+        #     best_div=100, best_top1=0,
+        #     best_top2=0, best_top3=0, best_matching=100,
+        #     eval_wrapper=eval_wrapper, save=False)
+        
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        eval_mean = np.load(f'utils/eval_mean_std/t2m/eval_mean.npy')
+        eval_std = np.load(f'utils/eval_mean_std/t2m/eval_std.npy')
+        # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, mpjpe, writer = evaluation_ae(
+        #     self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, epoch, device=device, best_fid=1000,
+        #     best_div=100, best_top1=0, best_top2=0, best_top3=0,
+        #     eval_mean=eval_mean, eval_std=eval_std, best_matching=100, eval_wrapper=eval_wrapper)
+        
+        best_fid=1000
+        best_div=100
+        best_top1=0
+        best_top2=0
+        best_top3=0
+        best_matching=100
+        print(f'best fid {best_fid}')
+
+        best_fid, best_div, best_top1, best_top2, best_top3, best_matching, mpjpe, writer = evaluation_ae(
+                self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, 0, device=device, best_fid=best_fid,
+                best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+                eval_mean=eval_mean, eval_std=eval_std, best_matching=best_matching, eval_wrapper=eval_wrapper,
+                save=False, draw=True)
 
         while epoch < self.opt.max_epoch:
             self.vq_model.train()
@@ -116,7 +139,7 @@ class RVQTokenizerTrainer:
                 it += 1
                 if it < self.opt.warm_up_iter:
                     current_lr = self.update_lr_warm_up(it, self.opt.warm_up_iter, self.opt.lr)
-                loss, loss_rec, loss_vel, loss_commit, perplexity = self.forward(batch_data)
+                loss, loss_rec, loss_commit, perplexity = self.forward(batch_data)
                 self.opt_vq_model.zero_grad()
                 loss.backward()
                 self.opt_vq_model.step()
@@ -127,7 +150,7 @@ class RVQTokenizerTrainer:
                 logs['loss'] += loss.item()
                 logs['loss_rec'] += loss_rec.item()
                 # Note it not necessarily velocity, too lazy to change the name now
-                logs['loss_vel'] += loss_vel.item()
+                # logs['loss_vel'] += loss_vel.item()
                 logs['loss_commit'] += loss_commit.item()
                 logs['perplexity'] += perplexity.item()
                 logs['lr'] += self.opt_vq_model.param_groups[0]['lr']
@@ -160,14 +183,20 @@ class RVQTokenizerTrainer:
             val_perpexity = []
             with torch.no_grad():
                 for i, batch_data in enumerate(val_loader):
-                    loss, loss_rec, loss_vel, loss_commit, perplexity = self.forward(batch_data)
+                    loss, loss_rec, loss_commit, perplexity = self.forward(batch_data)
                     # val_loss_rec += self.l1_criterion(self.recon_motions, self.motions).item()
                     # val_loss_emb += self.embedding_loss.item()
                     val_loss.append(loss.item())
                     val_loss_rec.append(loss_rec.item())
-                    val_loss_vel.append(loss_vel.item())
+                    # val_loss_vel.append(loss_vel.item())
                     val_loss_commit.append(loss_commit.item())
                     val_perpexity.append(perplexity.item())
+
+            from exit.utils import visualize_2motions, animate3d, t2m_bone, t2m_t2m_bone
+            idx = 3
+            motion = self.pred_motion.cpu().detach().numpy() * val_loader.dataset.std + val_loader.dataset.mean
+            save_path = pjoin(self.opt.eval_dir, 'E%04d' % (epoch)+'.html')
+            animate3d(motion[idx],  BONE_LINK=t2m_bone, first_total_standard=63, save_path=save_path)
 
             # val_loss = val_loss_rec / (len(val_dataloader) + 1)
             # val_loss = val_loss / (len(val_dataloader) + 1)
@@ -175,7 +204,7 @@ class RVQTokenizerTrainer:
             # val_loss_emb = val_loss_emb / (len(val_dataloader) + 1)
             self.logger.add_scalar('Val/loss', sum(val_loss) / len(val_loss), epoch)
             self.logger.add_scalar('Val/loss_rec', sum(val_loss_rec) / len(val_loss_rec), epoch)
-            self.logger.add_scalar('Val/loss_vel', sum(val_loss_vel) / len(val_loss_vel), epoch)
+            # self.logger.add_scalar('Val/loss_vel', sum(val_loss_vel) / len(val_loss_vel), epoch)
             self.logger.add_scalar('Val/loss_commit', sum(val_loss_commit) / len(val_loss), epoch)
             self.logger.add_scalar('Val/loss_perplexity', sum(val_perpexity) / len(val_loss_rec), epoch)
 
@@ -191,18 +220,28 @@ class RVQTokenizerTrainer:
             #     self.save(pjoin(self.opt.model_dir, 'finest.tar'), epoch, it)
             #     print('Best Validation Model So Far!~')
 
-            best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_vqvae(
-                self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, epoch, best_fid=best_fid,
-                best_div=best_div, best_top1=best_top1,
-                best_top2=best_top2, best_top3=best_top3, best_matching=best_matching, eval_wrapper=eval_wrapper)
+            # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_vqvae(
+            #     self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, epoch, best_fid=best_fid,
+            #     best_div=best_div, best_top1=best_top1,
+            #     best_top2=best_top2, best_top3=best_top3, best_matching=best_matching, eval_wrapper=eval_wrapper)
+            
+
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+            best_fid, best_div, best_top1, best_top2, best_top3, best_matching, mpjpe, writer = evaluation_ae(
+                self.opt.model_dir, eval_val_loader, self.vq_model, self.logger, epoch, device=device, best_fid=best_fid,
+                best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+                eval_mean=eval_mean, eval_std=eval_std, best_matching=best_matching, eval_wrapper=eval_wrapper,
+                save=False, draw=True)
 
 
-            if epoch % self.opt.eval_every_e == 0:
-                data = torch.cat([self.motions[:4], self.pred_motion[:4]], dim=0).detach().cpu().numpy()
-                # np.save(pjoin(self.opt.eval_dir, 'E%04d.npy' % (epoch)), data)
-                save_dir = pjoin(self.opt.eval_dir, 'E%04d' % (epoch))
-                os.makedirs(save_dir, exist_ok=True)
-                plot_eval(data, save_dir)
+            # if epoch % self.opt.eval_every_e == 0:
+            #     data = torch.cat([self.motions[:4], self.pred_motion[:4]], dim=0).detach().cpu().numpy()
+            #     # np.save(pjoin(self.opt.eval_dir, 'E%04d.npy' % (epoch)), data)
+            #     save_dir = pjoin(self.opt.eval_dir, 'E%04d' % (epoch))
+            #     os.makedirs(save_dir, exist_ok=True)
+            #     plot_eval(data, save_dir)
                 # if plot_eval is not None:
                 #     save_dir = pjoin(self.opt.eval_dir, 'E%04d' % (epoch))
                 #     os.makedirs(save_dir, exist_ok=True)
@@ -210,6 +249,16 @@ class RVQTokenizerTrainer:
 
             # if epoch - min_val_epoch >= self.opt.early_stop_e:
             #     print('Early Stopping!~')
+        # Close the SummaryWriter to flush remaining events to disk
+        if hasattr(self, 'logger') and self.logger is not None:
+            try:
+                self.logger.flush()
+            except Exception:
+                pass
+            try:
+                self.logger.close()
+            except Exception:
+                pass
 
 
 class LengthEstTrainer(object):
