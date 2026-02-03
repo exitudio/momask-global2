@@ -17,9 +17,10 @@ from utils.get_opt import get_opt
 from utils.fixseed import fixseed
 from utils.paramUtil import t2m_kinematic_chain, kit_kinematic_chain
 
-from data.t2m_dataset import Text2MotionDataset
+# from data.t2m_dataset import Text2MotionDataset
 from motion_loaders.dataset_motion_loader import get_dataset_motion_loader
 from models.t2m_eval_wrapper import EvaluatorModelWrapper
+from utils.datasets import AEDataset, Text2MotionDataset, collate_fn
 
 
 def plot_t2m(data, save_dir, captions, m_lengths):
@@ -40,7 +41,7 @@ def load_vq_model():
                 dim_pose,
                 vq_opt.nb_code,
                 vq_opt.code_dim,
-                vq_opt.output_emb_width,
+                vq_opt.code_dim,
                 vq_opt.down_t,
                 vq_opt.stride_t,
                 vq_opt.width,
@@ -50,7 +51,7 @@ def load_vq_model():
                 vq_opt.vq_norm)
     ckpt = torch.load(pjoin(vq_opt.checkpoints_dir, vq_opt.dataset_name, vq_opt.name, 'model', 'net_best_fid.tar'),
                             map_location='cpu')
-    model_key = 'vq_model' if 'vq_model' in ckpt else 'net'
+    model_key = 'vq_model' if 'vq_model' in ckpt else 'ae'
     vq_model.load_state_dict(ckpt[model_key])
     print(f'Loading VQ Model {opt.vq_name}')
     return vq_model, vq_opt
@@ -76,10 +77,10 @@ if __name__ == '__main__':
 
     if opt.dataset_name == 't2m':
         opt.data_root = './dataset/HumanML3D'
-        opt.motion_dir = pjoin(opt.data_root, 'new_joint_vecs')
+        opt.motion_dir = pjoin(opt.data_root, 'new_joints')
         opt.joints_num = 22
         opt.max_motion_len = 55
-        dim_pose = 263
+        dim_pose = opt.joints_num*3 #  67 # 263 # 
         radius = 4
         fps = 20
         kinematic_chain = t2m_kinematic_chain
@@ -87,17 +88,18 @@ if __name__ == '__main__':
 
     elif opt.dataset_name == 'kit': #TODO
         opt.data_root = './dataset/KIT-ML'
-        opt.motion_dir = pjoin(opt.data_root, 'new_joint_vecs')
+        opt.motion_dir = pjoin(opt.data_root, 'new_joints')
         opt.joints_num = 21
         radius = 240 * 8
         fps = 12.5
-        dim_pose = 251
+        dim_pose = opt.joints_num*3
         opt.max_motion_len = 55
         kinematic_chain = kit_kinematic_chain
         dataset_opt_path = './checkpoints/kit/Comp_v6_KLD005/opt.txt'
 
     else:
         raise KeyError('Dataset Does Not Exist')
+    opt.max_motion_length = 196
 
     opt.text_dir = pjoin(opt.data_root, 'texts')
 
@@ -131,23 +133,37 @@ if __name__ == '__main__':
 
     print('Total parameters of all models: {:.2f}M'.format(all_params / 1000_000))
 
-    mean = np.load(pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'meta', 'mean.npy'))
-    std = np.load(pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'meta', 'std.npy'))
+    # mean = np.load(pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'meta', 'mean.npy'))
+    # std = np.load(pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'meta', 'std.npy'))
+    mean = np.load('/home/epinyoan/git/ACMDM/datasets/HumanML3D/Mean_22x3.npy')
+    std = np.load('/home/epinyoan/git/ACMDM/datasets/HumanML3D/Std_22x3.npy')
 
     train_split_file = pjoin(opt.data_root, 'train.txt')
     val_split_file = pjoin(opt.data_root, 'val.txt')
 
-    train_dataset = Text2MotionDataset(opt, mean, std, train_split_file)
-    val_dataset = Text2MotionDataset(opt, mean, std, val_split_file)
+    train_dataset = Text2MotionDataset(mean, std, train_split_file, opt.dataset_name, opt.motion_dir, opt.text_dir,
+                                          opt.unit_length, opt.max_motion_length, 20, evaluation=False)
+    val_dataset = Text2MotionDataset(mean, std, val_split_file, opt.dataset_name, opt.motion_dir, opt.text_dir,
+                                          opt.unit_length, opt.max_motion_length, 20, evaluation=False)
 
-    train_loader = DataLoader(train_dataset, batch_size=opt.batch_size, num_workers=4, shuffle=True, drop_last=True)
-    val_loader = DataLoader(val_dataset, batch_size=opt.batch_size, num_workers=4, shuffle=True, drop_last=True)
+    train_loader = DataLoader(train_dataset, batch_size=opt.batch_size, drop_last=True, num_workers=4,
+                              shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=opt.batch_size, drop_last=True, num_workers=4,
+                            shuffle=True)
 
-    eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'val', device=opt.device)
+    # eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'val', device=opt.device)
+    split_file = pjoin(opt.data_root, 'val.txt')
+    eval_dataset = Text2MotionDataset(mean, std, split_file, opt.dataset_name, opt.motion_dir, opt.text_dir,
+                                        4, 196, 20, evaluation=True)
+    from data.t2m_dataset import Text2MotionDatasetEval, collate_fn # TODO
+    eval_val_loader = DataLoader(eval_dataset, batch_size=32, num_workers=4, drop_last=True,
+                                collate_fn=collate_fn, shuffle=True)
 
-    wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
-    eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+    # wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
+    # eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+    from utils.evaluators import Evaluators
+    eval_wrapper = Evaluators(opt.dataset_name, device=opt.device)
 
     trainer = MaskTransformerTrainer(opt, t2m_transformer, vq_model)
 
-    trainer.train(train_loader, val_loader, eval_val_loader, eval_wrapper=eval_wrapper, plot_eval=plot_t2m)
+    trainer.train(train_loader, val_loader, eval_val_loader, eval_wrapper=eval_wrapper, plot_eval=None)

@@ -10,6 +10,8 @@ from utils.eval_t2m import evaluation_mask_transformer, evaluation_res_transform
 from models.mask_transformer.tools import *
 
 from einops import rearrange, repeat
+from utils.eval_utils import evaluation_acmdm
+
 
 def def_value():
     return 0.0
@@ -116,13 +118,17 @@ class MaskTransformerTrainer:
         print('Iters Per Epoch, Training: %04d, Validation: %03d' % (len(train_loader), len(val_loader)))
         logs = defaultdict(def_value, OrderedDict())
 
-        best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_mask_transformer(
-            self.opt.save_root, eval_val_loader, self.t2m_transformer, self.vq_model, self.logger, epoch,
-            best_fid=100, best_div=100,
-            best_top1=0, best_top2=0, best_top3=0,
-            best_matching=100, eval_wrapper=eval_wrapper,
-            plot_func=plot_eval, save_ckpt=False, save_anim=False
-        )
+        eval_mean = np.load(f'utils/eval_mean_std/t2m/eval_mean.npy')
+        eval_std = np.load(f'utils/eval_mean_std/t2m/eval_std.npy')
+
+        best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score = 1000, 0, 0, 0, 0, 100, 0, -1
+        # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score, writer, save_now, _, _, _ = evaluation_acmdm(
+        #     self.opt.model_dir, eval_val_loader, self.t2m_transformer, self.vq_model, None, self.logger, 0, best_fid=best_fid, clip_score_old=clip_score,
+        #     best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+        #     best_matching=best_matching, eval_wrapper=eval_wrapper, device=self.device, eval_mean=eval_mean, eval_std=eval_std,
+        #     after_mean=None, after_std=None,
+        #     cond_scale=4,
+        #     draw=False)     
         best_acc = 0.
 
         while epoch < self.opt.max_epoch:
@@ -153,7 +159,6 @@ class MaskTransformerTrainer:
                     self.save(pjoin(self.opt.model_dir, 'latest.tar'), epoch, it)
 
             self.save(pjoin(self.opt.model_dir, 'latest.tar'), epoch, it)
-            epoch += 1
 
             print('Validation time:')
             self.vq_model.eval()
@@ -177,12 +182,24 @@ class MaskTransformerTrainer:
                 self.save(pjoin(self.opt.model_dir, 'net_best_acc.tar'), epoch, it)
                 best_acc = np.mean(val_acc)
 
-            best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_mask_transformer(
-                self.opt.save_root, eval_val_loader, self.t2m_transformer, self.vq_model, self.logger, epoch, best_fid=best_fid,
+            # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_mask_transformer(
+            #     self.opt.save_root, eval_val_loader, self.t2m_transformer, self.vq_model, self.logger, epoch, best_fid=best_fid,
+            #     best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+            #     best_matching=best_matching, eval_wrapper=eval_wrapper,
+            #     plot_func=plot_eval, save_ckpt=True, save_anim=(epoch%self.opt.eval_every_e==0)
+            # )
+            if epoch % 50 == 0 or epoch == self.opt.max_epoch - 1:
+                best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score, writer, save_now, _, _, _ = evaluation_acmdm(
+                self.opt.model_dir, eval_val_loader, self.t2m_transformer, self.vq_model, None, self.logger, epoch, best_fid=best_fid, clip_score_old=clip_score,
                 best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
-                best_matching=best_matching, eval_wrapper=eval_wrapper,
-                plot_func=plot_eval, save_ckpt=True, save_anim=(epoch%self.opt.eval_every_e==0)
-            )
+                best_matching=best_matching, eval_wrapper=eval_wrapper, device=self.device, eval_mean=eval_mean, eval_std=eval_std,
+                after_mean=None, after_std=None,
+                cond_scale=4,
+                draw=False)     
+                if save_now:
+                    self.save(pjoin(self.opt.model_dir, 'net_best_fid.tar'), epoch, it)
+            epoch += 1
+            
 
 
 class ResidualTransformerTrainer:
@@ -284,13 +301,25 @@ class ResidualTransformerTrainer:
         print('Iters Per Epoch, Training: %04d, Validation: %03d' % (len(train_loader), len(val_loader)))
         logs = defaultdict(def_value, OrderedDict())
 
-        best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_res_transformer(
-            self.opt.save_root, eval_val_loader, self.res_transformer, self.vq_model, self.logger, epoch,
-            best_fid=100, best_div=100,
-            best_top1=0, best_top2=0, best_top3=0,
-            best_matching=100, eval_wrapper=eval_wrapper,
-            plot_func=plot_eval, save_ckpt=False, save_anim=False
-        )
+        eval_mean = np.load(f'utils/eval_mean_std/t2m/eval_mean.npy')
+        eval_std = np.load(f'utils/eval_mean_std/t2m/eval_std.npy')
+
+        # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_res_transformer(
+        #     self.opt.save_root, eval_val_loader, self.res_transformer, self.vq_model, self.logger, epoch,
+        #     best_fid=100, best_div=100,
+        #     best_top1=0, best_top2=0, best_top3=0,
+        #     best_matching=100, eval_wrapper=eval_wrapper,
+        #     plot_func=plot_eval, save_ckpt=False, save_anim=False
+        # )
+
+        best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score = 1000, 0, 0, 0, 0, 100, 0, -1
+        # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score, writer, save_now, _, _, _ = evaluation_acmdm(
+        #         self.opt.model_dir, eval_val_loader, None, self.vq_model, self.res_transformer, self.logger, 0, best_fid=best_fid, clip_score_old=clip_score,
+        #         best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+        #         best_matching=best_matching, eval_wrapper=eval_wrapper, device=self.device, eval_mean=eval_mean, eval_std=eval_std,
+        #         after_mean=None, after_std=None,
+        #         cond_scale=4,
+        #         draw=False)    
         best_loss = 100
         best_acc = 0
 
@@ -321,7 +350,6 @@ class ResidualTransformerTrainer:
                 if it % self.opt.save_latest == 0:
                     self.save(pjoin(self.opt.model_dir, 'latest.tar'), epoch, it)
 
-            epoch += 1
             self.save(pjoin(self.opt.model_dir, 'latest.tar'), epoch, it)
 
             print('Validation time:')
@@ -351,9 +379,21 @@ class ResidualTransformerTrainer:
                 # self.save(pjoin(self.opt.model_dir, 'net_best_loss.tar'), epoch, it)
                 best_acc = np.mean(val_acc)
 
-            best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_res_transformer(
-                self.opt.save_root, eval_val_loader, self.res_transformer, self.vq_model, self.logger, epoch, best_fid=best_fid,
-                best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
-                best_matching=best_matching, eval_wrapper=eval_wrapper,
-                plot_func=plot_eval, save_ckpt=True, save_anim=(epoch%self.opt.eval_every_e==0)
-            )
+            # best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer = evaluation_res_transformer(
+            #     self.opt.save_root, eval_val_loader, self.res_transformer, self.vq_model, self.logger, epoch, best_fid=best_fid,
+            #     best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+            #     best_matching=best_matching, eval_wrapper=eval_wrapper,
+            #     plot_func=plot_eval, save_ckpt=True, save_anim=(epoch%self.opt.eval_every_e==0)
+            # )
+
+            if epoch % 50 == 0 or epoch == self.opt.max_epoch - 1:
+                best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score, writer, save_now, _, _, _ = evaluation_acmdm(
+                    self.opt.model_dir, eval_val_loader, None, self.vq_model, self.res_transformer, self.logger, epoch, best_fid=best_fid, clip_score_old=clip_score,
+                    best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+                    best_matching=best_matching, eval_wrapper=eval_wrapper, device=self.device, eval_mean=eval_mean, eval_std=eval_std,
+                    after_mean=None, after_std=None,
+                    cond_scale=4,
+                    draw=False)   
+                if save_now:
+                    self.save(pjoin(self.opt.model_dir, 'net_best_fid.tar'), epoch, it)
+            epoch += 1

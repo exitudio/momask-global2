@@ -15,6 +15,7 @@ import utils.eval_t2m as eval_t2m
 from utils.fixseed import fixseed
 
 import numpy as np
+from utils.eval_utils import evaluation_acmdm
 
 def load_vq_model(vq_opt):
     # opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'opt.txt')
@@ -32,7 +33,7 @@ def load_vq_model(vq_opt):
                 vq_opt.vq_norm)
     ckpt = torch.load(pjoin(vq_opt.checkpoints_dir, vq_opt.dataset_name, vq_opt.name, 'model', 'net_best_fid.tar'),
                             map_location=opt.device)
-    model_key = 'vq_model' if 'vq_model' in ckpt else 'net'
+    model_key = 'vq_model' if 'vq_model' in ckpt else 'ae'
     vq_model.load_state_dict(ckpt[model_key])
     print(f'Loading VQ Model {vq_opt.name} Completed!')
     return vq_model, vq_opt
@@ -77,7 +78,7 @@ def load_res_model(res_opt):
                                             clip_version=clip_version,
                                             opt=res_opt)
 
-    ckpt = torch.load(pjoin(res_opt.checkpoints_dir, res_opt.dataset_name, res_opt.name, 'model', 'net_best_fid.tar'),
+    ckpt = torch.load(pjoin(res_opt.checkpoints_dir, res_opt.dataset_name, res_opt.name, 'model', 'latest.tar'),
                       map_location=opt.device)
     missing_keys, unexpected_keys = res_transformer.load_state_dict(ckpt['res_transformer'], strict=False)
     assert len(unexpected_keys) == 0
@@ -93,7 +94,7 @@ if __name__ == '__main__':
     opt.device = torch.device("cpu" if opt.gpu_id == -1 else "cuda:" + str(opt.gpu_id))
     torch.autograd.set_detect_anomaly(True)
 
-    dim_pose = 251 if opt.dataset_name == 'kit' else 263
+    dim_pose = 22*3  # 251 if opt.dataset_name == 'kit' else 263
 
     # out_dir = pjoin(opt.check)
     root_dir = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.name)
@@ -126,13 +127,30 @@ if __name__ == '__main__':
     dataset_opt_path = 'checkpoints/kit/Comp_v6_KLD005/opt.txt' if opt.dataset_name == 'kit' \
         else 'checkpoints/t2m/Comp_v6_KLD005/opt.txt'
 
-    wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
-    eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+    # wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
+    # eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+    from utils.evaluators import Evaluators
+    eval_wrapper = Evaluators(opt.dataset_name, device=opt.device)
 
     ##### ---- Dataloader ---- #####
     opt.nb_joints = 21 if opt.dataset_name == 'kit' else 22
 
-    eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'test', device=opt.device)
+    # eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'test', device=opt.device)
+    from torch.utils.data import DataLoader
+    from utils.datasets import AEDataset, Text2MotionDataset, collate_fn
+    
+    mean = np.load('/home/epinyoan/git/ACMDM/datasets/HumanML3D/Mean_22x3.npy')
+    std = np.load('/home/epinyoan/git/ACMDM/datasets/HumanML3D/Std_22x3.npy')
+    eval_mean = np.load(f'utils/eval_mean_std/t2m/eval_mean.npy')
+    eval_std = np.load(f'utils/eval_mean_std/t2m/eval_std.npy')
+    data_root = './dataset/HumanML3D'
+    split_file = pjoin(data_root, 'test.txt')
+    motion_dir = pjoin(data_root, 'new_joints')
+    text_dir = pjoin(data_root, 'texts')
+    eval_dataset = Text2MotionDataset(mean, std, split_file, opt.dataset_name, motion_dir, text_dir,
+                                        4, 196, 20, evaluation=True)
+    eval_val_loader = DataLoader(eval_dataset, batch_size=32, num_workers=4, drop_last=True,
+                                collate_fn=collate_fn, shuffle=True)
 
     # model_dir = pjoin(opt.)
     for file in os.listdir(model_dir):
@@ -156,20 +174,30 @@ if __name__ == '__main__':
         matching = []
         mm = []
 
-        repeat_time = 20
+        repeat_time = 1
         for i in range(repeat_time):
             with torch.no_grad():
-                best_fid, best_div, Rprecision, best_matching, best_mm = \
-                    eval_t2m.evaluation_mask_transformer_test_plus_res(eval_val_loader, vq_model, res_model, t2m_transformer,
-                                                                       i, eval_wrapper=eval_wrapper,
-                                                         time_steps=opt.time_steps, cond_scale=opt.cond_scale,
-                                                         temperature=opt.temperature, topkr=opt.topkr,
-                                                                       force_mask=opt.force_mask, cal_mm=True)
+                # best_fid, best_div, Rprecision, best_matching, best_mm = \
+                #     eval_t2m.evaluation_mask_transformer_test_plus_res(eval_val_loader, vq_model, res_model, t2m_transformer,
+                #                                                        i, eval_wrapper=eval_wrapper,
+                #                                          time_steps=opt.time_steps, cond_scale=opt.cond_scale,
+                #                                          temperature=opt.temperature, topkr=opt.topkr,
+                #                                                        force_mask=opt.force_mask, cal_mm=True)
+                
+                best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score = 1000, 0, 0, 0, 0, 100, 0, -1
+                best_fid, best_div, best_top1, best_top2, best_top3, best_matching, best_mm, clip_score, writer, save_now, _, _, _ = evaluation_acmdm(
+                    model_dir, eval_val_loader, t2m_transformer, vq_model, res_model, None, 0, best_fid=best_fid, clip_score_old=clip_score,
+                    best_div=best_div, best_top1=best_top1, best_top2=best_top2, best_top3=best_top3,
+                    best_matching=best_matching, eval_wrapper=eval_wrapper, device=opt.device, eval_mean=eval_mean, eval_std=eval_std,
+                    after_mean=None, after_std=None,
+                    cond_scale=4,
+                    draw=False)
+
             fid.append(best_fid)
             div.append(best_div)
-            top1.append(Rprecision[0])
-            top2.append(Rprecision[1])
-            top3.append(Rprecision[2])
+            top1.append(best_top1)
+            top2.append(best_top2)
+            top3.append(best_top3)
             matching.append(best_matching)
             mm.append(best_mm)
 
